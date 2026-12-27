@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "second-display.ps1")
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 $build = (Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json).$Side
 $steps = @(Get-Content -LiteralPath $Scenario | Where-Object { $_.Trim() } | ForEach-Object { , ($_.Trim() -split "\s+", 2) })
