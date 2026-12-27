@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "second-display.ps1")
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 $build = (Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json).$Side
 $steps = @(Get-Content -LiteralPath $Scenario | Where-Object { $_.Trim() } | ForEach-Object { , ($_.Trim() -split "\s+", 2) })
@@ -131,7 +132,7 @@ function Say([string]$text) {
   $label.Text = "  $($Side.ToUpper()) $($build.sha.Substring(0, 10))   $text"
   $log.Add($text); Write-Host "[$Side] $text"; Rest 50
 }
-function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
+function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { [Lab]::Front() } }
 
 $settings = @{ defaultProfileId = "default"; onboardingCompleted = $true; cliControl = $true; restoreSession = $true; warnBeforeQuitting = $false; warnBeforeClosingWindow = $false; warnBeforeClosingLastTab = $false }
 $scene = if ($Session) { Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
@@ -205,7 +206,7 @@ function Confirm-Extension {
   throw "Ardia didn't turn on the extension in $Extension ($id): $(if ($reply.error) { $reply.error.message } elseif ($listed) { "it lists $listed" } else { "it lists none" })"
 }
 
-$names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF }
+$names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF; rightbracket = 0xDD }
 1..12 | ForEach-Object { $names["f$_"] = 0x6F + $_ }
 function Keys([string]$chord) { [uint16[]]@($chord.ToLower() -split "\+" | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } elseif ($_ -match "^[a-z0-9]$") { [int][char]$_.ToUpper() } else { throw "no key called $_" } }) }
 function Point([string]$at) {
@@ -228,7 +229,7 @@ function Next-Step {
   }
 }
 function Shot([string]$name) {
-  $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+  $bitmap = New-Object System.Drawing.Bitmap 2048, 768
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
   $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size); $graphics.Dispose()
   $bitmap.Save((Join-Path $outRoot "$name.png")); $bitmap.Dispose()
