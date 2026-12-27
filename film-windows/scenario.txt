@@ -1,0 +1,63 @@
+wait 5
+click page:300,480
+key tab
+wait 1
+note The keyboard is in the web page. Win+Shift+Right:
+key win+shift+right
+wait 1.5
+control windows.get {"window": "w-main"}
+type sent right
+wait 1
+shot right
+note Win+Shift+Left:
+key win+shift+left
+wait 1.5
+control windows.get {"window": "w-main"}
+type , back left
+wait 1
+note Win+Up:
+key win+up
+wait 1.5
+control windows.get {"window": "w-main"}
+type , up
+note Win+Down:
+key win+down
+wait 1.5
+control windows.get {"window": "w-main"}
+type , down
+note Win+Left:
+key win+left
+wait 1.5
+control windows.get {"window": "w-main"}
+shot snapped
+key escape
+wait 0.5
+type , left
+wait 1
+note Win+V, Escape:
+key win+v
+wait 1.5
+shot clipboard
+key escape
+wait 0.5
+type , V
+note Win+period, Escape:
+key win+period
+wait 1.5
+shot emoji
+key escape
+wait 0.5
+type , period
+wait 1
+shot typed
+note The keyboard is in Ardia's address bar. Win+Shift+Right:
+key ctrl+l
+wait 1
+key win+shift+right
+wait 1.5
+control windows.get {"window": "w-main"}
+note Win+Shift+Left:
+key win+shift+left
+wait 1.5
+control windows.get {"window": "w-main"}
+shot bar
