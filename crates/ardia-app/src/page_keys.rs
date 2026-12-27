@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 mod snap;
 
 pub(crate) use snap::page_may_focus;
-use snap::{Snap, WINDOWS_KEYS, watch_for_snap_key};
+use snap::{Snap, WINDOWS_KEYS, watch_for_snap_key, windows_key_let_go};
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
@@ -569,9 +569,7 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
         WM_KEYUP | WM_SYSKEYUP => {
             gpui::note_key_let_go();
             gpui::note_key_is_up(format!("virtual key {}", wparam & 0xFFFF));
-            if WINDOWS_KEYS.contains(&(wparam as u16)) {
-                PAGE_KEYS.with_borrow_mut(|keys| keys.snap.windows_key_came_up());
-            }
+            windows_key_let_go(wparam as u16);
             PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
         }
         WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => PAGE_KEYS
@@ -802,7 +800,7 @@ mod tests {
         static FAKE_FOCUS: Cell<isize> = const { Cell::new(0) };
         static DEVTOOLS_FOCUSED: Cell<bool> = const { Cell::new(false) };
         static FOCUS_STICKS: Cell<bool> = const { Cell::new(true) };
-        static WINDOWS_KEY_DOWN: Cell<bool> = const { Cell::new(false) };
+        static WINDOWS_KEYS_DOWN: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     }
 
     fn keyboard_moves(moves: bool) {
@@ -814,7 +812,10 @@ mod tests {
                 }
             },
             holder: || FAKE_FOCUS.get() as HWND,
-            down: |_| WINDOWS_KEY_DOWN.get(),
+            down: |key| {
+                let mut keys = WINDOWS_KEYS.into_iter().zip(WINDOWS_KEYS_DOWN.get());
+                keys.any(|(windows, down)| windows == key && down)
+            },
         });
     }
 
@@ -1547,8 +1548,10 @@ mod tests {
     }
 
     fn pressed(over: &Hosted, key: u16, message: u32) {
-        if WINDOWS_KEYS.contains(&key) {
-            WINDOWS_KEY_DOWN.set(message == WM_KEYDOWN);
+        if let Some(side) = WINDOWS_KEYS.iter().position(|windows| *windows == key) {
+            let mut down = WINDOWS_KEYS_DOWN.get();
+            down[side] = message == WM_KEYDOWN;
+            WINDOWS_KEYS_DOWN.set(down);
         }
         if hooked() {
             let mut event: KBDLLHOOKSTRUCT = unsafe { std::mem::zeroed() };
@@ -1568,18 +1571,19 @@ mod tests {
 
     #[derive(Clone, Copy, Debug)]
     enum Step {
-        WindowsDown,
-        WindowsUp,
+        WindowsDown(usize),
+        WindowsUp(usize),
         Shift,
         Arrow,
         ClipboardOrEmoji,
+        AnotherWindowOpensAndCloses,
         Settles,
         LimitPasses,
     }
 
     #[derive(Default)]
     struct Expected {
-        windows_down: bool,
+        windows_down: [bool; 2],
         hooked: bool,
         window_holds: bool,
         left: Duration,
@@ -1588,23 +1592,28 @@ mod tests {
     impl Expected {
         fn after(&mut self, step: Step) {
             let passes = match step {
-                Step::WindowsDown => {
-                    (self.windows_down, self.hooked) = (true, true);
+                Step::WindowsDown(side) => {
+                    self.windows_down[side] = true;
+                    self.hooked = true;
                     self.left = SNAP_LIMIT;
                     return;
                 }
-                Step::WindowsUp => {
-                    (self.windows_down, self.hooked) = (false, false);
+                Step::WindowsUp(side) => {
+                    self.windows_down[side] = false;
+                    if self.windows_down[1 - side] {
+                        return;
+                    }
+                    self.hooked = false;
                     if self.window_holds {
                         self.left = SNAP_SETTLES;
                     }
                     return;
                 }
                 Step::Arrow => {
-                    self.window_holds |= self.windows_down && self.hooked;
+                    self.window_holds |= self.hooked;
                     return;
                 }
-                Step::Shift | Step::ClipboardOrEmoji => return,
+                Step::Shift | Step::ClipboardOrEmoji | Step::AnotherWindowOpensAndCloses => return,
                 Step::Settles => SNAP_SETTLES,
                 Step::LimitPasses => SNAP_LIMIT,
             };
@@ -1619,18 +1628,21 @@ mod tests {
     fn no_order_of_windows_key_presses_and_waits_strands_the_keyboard(
         cx: &mut gpui::TestAppContext,
     ) {
-        const STEPS: [Step; 7] = [
-            Step::WindowsDown,
-            Step::WindowsUp,
+        const STEPS: [Step; 10] = [
+            Step::WindowsDown(0),
+            Step::WindowsDown(1),
+            Step::WindowsUp(0),
+            Step::WindowsUp(1),
             Step::Shift,
             Step::Arrow,
             Step::ClipboardOrEmoji,
+            Step::AnotherWindowOpensAndCloses,
             Step::Settles,
             Step::LimitPasses,
         ];
         const LENGTH: u32 = 5;
-        let handle = browser(cx);
-        let ardia = hosted();
+        let (handle, other_handle) = (browser(cx), browser(cx));
+        let (ardia, other) = (hosted(), hosted());
         unsafe { ShowWindow(ardia.page_window, SW_SHOWNOACTIVATE) };
         unsafe { ShowWindow(ardia.page, SW_SHOWNOACTIVATE) };
         watch(ardia.owner as isize, handle, cx.to_async());
@@ -1647,13 +1659,17 @@ mod tests {
             let mut expected = Expected::default();
             for (at, step) in steps.iter().enumerate() {
                 match step {
-                    Step::WindowsDown => pressed(&ardia, VK_LWIN, WM_KEYDOWN),
-                    Step::WindowsUp => pressed(&ardia, VK_LWIN, WM_KEYUP),
+                    Step::WindowsDown(side) => pressed(&ardia, WINDOWS_KEYS[*side], WM_KEYDOWN),
+                    Step::WindowsUp(side) => pressed(&ardia, WINDOWS_KEYS[*side], WM_KEYUP),
                     Step::Shift => tap(VK_SHIFT),
                     Step::Arrow => tap(VK_RIGHT),
                     Step::ClipboardOrEmoji => {
                         tap(0x56);
                         tap(0xBE);
+                    }
+                    Step::AnotherWindowOpensAndCloses => {
+                        watch(other.owner as isize, other_handle, cx.to_async());
+                        forget(other_handle);
                     }
                     Step::Settles => wait(SNAP_SETTLES, cx),
                     Step::LimitPasses => wait(SNAP_LIMIT, cx),
@@ -1666,7 +1682,9 @@ mod tests {
                     "step {at} of {steps:?}"
                 );
             }
-            pressed(&ardia, VK_LWIN, WM_KEYUP);
+            for key in WINDOWS_KEYS {
+                pressed(&ardia, key, WM_KEYUP);
+            }
             wait(SNAP_LIMIT, cx);
             assert!(!hooked(), "after {steps:?}");
             assert_eq!(FAKE_FOCUS.get(), ardia.page as isize, "after {steps:?}");
@@ -1739,7 +1757,7 @@ mod tests {
         assert!(page_may_focus(&app, &tab).is_some());
 
         pressed(&ardia, VK_LWIN, WM_KEYDOWN);
-        WINDOWS_KEY_DOWN.set(false);
+        WINDOWS_KEYS_DOWN.set([false; 2]);
         assert!(hooked(), "the lock screen hides the Windows key's release");
         pressed(&ardia, VK_LEFT, WM_KEYDOWN);
         assert_eq!(FAKE_FOCUS.get(), page, "so a later arrow is the page's");

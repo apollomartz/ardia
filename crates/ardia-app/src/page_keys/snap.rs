@@ -20,6 +20,7 @@ pub(super) const SNAP_SETTLES: Duration = Duration::from_millis(150);
 pub(super) const SNAP_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Snap {
+    armed_by: isize,
     owed: Option<(Taken, isize)>,
     _timer: Option<Task<()>>,
     pub(super) hook: HHOOK,
@@ -27,6 +28,7 @@ pub(super) struct Snap {
 
 impl Snap {
     pub(super) const IDLE: Self = Self {
+        armed_by: 0,
         owed: None,
         _timer: None,
         hook: std::ptr::null_mut(),
@@ -35,7 +37,9 @@ impl Snap {
     pub(super) fn drop_closed(&mut self, owners: &[isize]) {
         self.owed
             .take_if(|(taken, _)| !owners.contains(&taken.owner));
-        self.unhook();
+        if !owners.contains(&self.armed_by) {
+            self.unhook();
+        }
     }
 
     fn unhook(&mut self) {
@@ -43,7 +47,7 @@ impl Snap {
         self.hook = std::ptr::null_mut();
     }
 
-    pub(super) fn windows_key_came_up(&mut self) {
+    fn windows_key_came_up(&mut self) {
         self.unhook();
         if let Some((taken, _)) = &self.owed {
             self._timer = Some(end_snap_after(&taken.cx, SNAP_SETTLES));
@@ -58,6 +62,7 @@ pub(super) fn watch_for_snap_key(target: HWND) -> Option<()> {
         let owner = page_owner.or(owed.filter(|owner| *owner == target as isize))?;
         let (_, cx) = keys.watching(owner)?;
         keys.snap.unhook();
+        keys.snap.armed_by = owner;
         keys.snap._timer = Some(end_snap_after(&cx, SNAP_LIMIT));
         keys.snap.hook = unsafe {
             let module = GetModuleHandleW(std::ptr::null());
@@ -99,6 +104,19 @@ fn end_snap_after(cx: &AsyncApp, time: Duration) -> Task<()> {
     })
 }
 
+fn a_windows_key_is_down_besides(key: u16) -> bool {
+    let down = KEYBOARD.get().down;
+    WINDOWS_KEYS
+        .into_iter()
+        .any(|windows| windows != key && down(windows))
+}
+
+pub(super) fn windows_key_let_go(key: u16) {
+    if WINDOWS_KEYS.contains(&key) && !a_windows_key_is_down_besides(key) {
+        PAGE_KEYS.with_borrow_mut(|keys| keys.snap.windows_key_came_up());
+    }
+}
+
 pub(super) unsafe extern "system" fn snap_hook(
     code: i32,
     wparam: WPARAM,
@@ -108,8 +126,7 @@ pub(super) unsafe extern "system" fn snap_hook(
     if code == HC_ACTION as i32 {
         let key = unsafe { (*(lparam as *const KBDLLHOOKSTRUCT)).vkCode } as u16;
         let down = [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&(wparam as u32));
-        held = (down || !WINDOWS_KEYS.contains(&key))
-            && WINDOWS_KEYS.map(KEYBOARD.get().down) != [false; 2];
+        held = (down && WINDOWS_KEYS.contains(&key)) || a_windows_key_is_down_besides(key);
         if held && down && SNAP_KEYS.contains(&key) {
             take_for_snap_key();
         }
