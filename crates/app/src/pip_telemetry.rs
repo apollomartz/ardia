@@ -22,6 +22,7 @@ pub fn kept_field(reason: &str) -> Option<&'static str> {
         "appSwitch" => "auto_pip_stayed_on_app_switch",
         "nothingPlaying" => "auto_pip_nothing_playing",
         "closedWhileAway" => "auto_pip_held_after_close",
+        "pageFullScreen" => "auto_pip_kept_page_full_screen",
         "missedTabSwitch" => "auto_pip_not_shown_tab_switch",
         "missedAppSwitch" => "auto_pip_not_shown_app_switch",
         "missedSpaceSwitch" => "auto_pip_not_shown_space_switch",
@@ -261,6 +262,13 @@ mod tests {
         assert_eq!(
             activity_fields("autoPictureInPictureKept", &json!({"appSwitch": true})),
             ["auto_pip_stayed_on_app_switch"]
+        );
+        assert_eq!(
+            activity_fields(
+                "autoPictureInPictureKept",
+                &json!({"reason": "pageFullScreen"})
+            ),
+            ["auto_pip_kept_page_full_screen"]
         );
         assert_eq!(
             activity_fields("pictureInPictureDoubleClickedBack", &json!({})),

@@ -40,10 +40,11 @@ NSHashTable<ACPiPSource *> *LiveSources() {
   return sources;
 }
 
-BOOL WindowSeen(NSWindow *window) {
+BOOL WindowSeen(NSWindow *window, BOOL pageFullScreen) {
   if (!window || !window.visible || window.miniaturized) return NO;
   if (ardia_host::Background()) return YES;
-  return (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+  if (window.occlusionState & NSWindowOcclusionStateVisible) return YES;
+  return pageFullScreen && (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
 }
 
 BOOL KeyWindowIsOrBelongsTo(NSWindow *window) {
@@ -134,6 +135,9 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   BOOL _appAskedOnShownTab;
   BOOL _toldChromeShown;
   BOOL _hiddenWithAutoOn;
+  BOOL _pageFullScreen;
+  BOOL _inCall;
+  BOOL _keptByFullScreen;
   NSUInteger _sightTurn;
   NSUInteger _mountTurn;
   NSMutableOrderedSet<NSString *> *_mediaFrames;
@@ -271,6 +275,16 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   [self reconsiderSightForHost:YES];
 }
 
+- (void)setPageFullScreen:(BOOL)fullScreen {
+  _pageFullScreen = fullScreen;
+  [self reconsiderSightForHost:YES];
+}
+
+- (void)setInCall:(BOOL)inCall {
+  _inCall = inCall;
+  [self reconsiderSightForHost:YES];
+}
+
 - (BOOL)raisePictureInPicture {
   if (!_inPictureInPicture) return NO;
   NSWindow *window = _pipWindow;
@@ -293,7 +307,7 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
 }
 
 - (BOOL)seenNow {
-  return _hostShown && WindowSeen(self.tab.view.window);
+  return _hostShown && WindowSeen(self.tab.view.window, _pageFullScreen && !_inCall);
 }
 
 - (BOOL)backOnTab {
@@ -367,6 +381,10 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
     _seenByUser = seen;
     return;
   }
+  const BOOL keptByFullScreen = seen && !WindowSeen(tab.view.window, NO);
+  if (keptByFullScreen && !_keptByFullScreen)
+    [self emit:@"autoPictureInPictureKept" payload:[ACPiPStamp.begin onto:@{@"reason" : @"pageFullScreen"}]];
+  _keptByFullScreen = keptByFullScreen;
   if (wasHeld) {
     ardia_pip::NoteGesture(@"pip hold released: the user is back on the tab");
     _reported = NO;
@@ -477,6 +495,16 @@ void NoteAutoPictureInPicture(BOOL enabled) { gAutoPictureInPicture = enabled; }
 void NoteHostShown(ArdiaCoreTab *tab, BOOL shown) {
   if (!tab) return;
   [[ACPiPSource forTab:tab] setHostShown:shown];
+}
+
+void NotePageFullScreen(ArdiaCoreTab *tab, BOOL fullScreen) {
+  if (!tab) return;
+  [[ACPiPSource forTab:tab] setPageFullScreen:fullScreen];
+}
+
+void NoteMediaAccess(ArdiaCoreTab *tab, NSDictionary<NSString *, NSNumber *> *access) {
+  if (!tab) return;
+  [[ACPiPSource forTab:tab] setInCall:access[@"camera"].boolValue || access[@"microphone"].boolValue];
 }
 
 void NoteMediaFrame(ArdiaCoreTab *tab, NSString *frame, BOOL main) {
