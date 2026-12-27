@@ -1,0 +1,32 @@
+wait 5
+click 900,300
+wait 0.5
+key tab
+type right
+wait 0.5
+click 500,300
+wait 0.5
+key tab
+type left
+wait 1
+shot start
+state Left pane has the keyboard
+note Hold Win, press Up, then Win+Shift+] for the other pane, then let go
+keydown win
+key up
+wait 0.8
+key shift+rightbracket
+wait 0.8
+keyup win
+wait 1.5
+control windows.get {"window": "w-main"}
+note Now type NEW: it belongs in the pane that is active
+type NEW
+wait 1.5
+shot typed
+note Win+Down without a pane switch, then type SAME
+key win+down
+wait 1.5
+type SAME
+wait 1.5
+shot same
