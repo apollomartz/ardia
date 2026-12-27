@@ -95,6 +95,16 @@ impl Tx<'_> {
         });
     }
 
+    fn is_page_of_pin(&self, page: &Tab, pin: &TabId) -> bool {
+        let pin = &self.s.tabs[pin];
+        let history = self.page_owner(page).history_key();
+        let is_copy = |t: &&Arc<Tab>| t.profile_id == pin.profile_id && t.pin_key() == pin.pin_key();
+        let mut copies = self.s.tabs.values().filter(is_copy);
+        pin.container_id == page.container_id
+            && same_address(&pin.url, &page.url)
+            && copies.any(|t| t.history_key() == history)
+    }
+
     fn join_folder_to_pin(&mut self, open: &GroupId, pin: &GroupId) {
         let (Some(folder), Some(pinned)) = (self.s.groups.get(open), self.s.groups.get(pin)) else {
             return;
@@ -113,8 +123,7 @@ impl Tx<'_> {
         let pages = own_page_tabs(self.s, folder);
         let mut gone: Vec<TabId> = Vec::new();
         for page in pages {
-            let is_home =
-                |home: &TabId| same_address(&self.s.tabs[home].url, &self.s.tabs[&page].url);
+            let is_home = |home: &TabId| self.is_page_of_pin(&self.s.tabs[&page], home);
             if let Some(at) = homes.iter().position(is_home) {
                 let home = homes.remove(at);
                 self.take_pin_settings(&page, &home);

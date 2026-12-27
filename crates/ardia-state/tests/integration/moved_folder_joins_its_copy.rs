@@ -695,7 +695,7 @@ fn a_new_name_reaches_every_window_that_still_has_the_folder() {
 
 type Seen = (
     [Vec<Row>; 2],
-    Vec<Vec<String>>,
+    [Vec<(usize, Option<String>)>; 2],
     Vec<(WindowId, String, bool)>,
 );
 
@@ -706,7 +706,14 @@ fn seen(scene: &Scene) -> Seen {
         .map(|g| (g.window_id.clone(), g.name.clone(), g.pinned))
         .collect();
     folders.sort();
-    (rows, scene.homes_of_blanks(), folders)
+    let blanks = [0, 1].map(|window| {
+        let s = &scene.w.state;
+        let listed = s.windows[&scene.windows[window]].tab_ids.iter().enumerate();
+        let blanks = listed.filter(|(_, t)| s.tabs[*t].url.is_empty());
+        let home = |t: &TabId| s.group_of(t.as_str()).map(|g| g.name.clone());
+        blanks.map(|(at, t)| (at, home(t))).collect()
+    });
+    (rows, blanks, folders)
 }
 
 fn pinned_scene(nested: bool, shown_in: usize) -> Scene {
@@ -787,4 +794,86 @@ fn a_page_that_moved_on_stays_beside_its_reopened_pinned_folder() {
         scene.w.state.tabs[&tab].page.has_page(),
         "the page stays open"
     );
+}
+
+fn go_to(scene: &mut Scene, tab: &TabId, url: &str) {
+    scene.w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            url: Some(url.into()),
+            ..PageUpdate::default()
+        },
+    });
+}
+
+#[test]
+fn a_page_that_moved_to_another_pins_address_does_not_take_its_place() {
+    let mut scene = pinned_scene(false, 0);
+    let two = page(&scene, "two", 1);
+    scene.w.act(Action::ActivateTab { tab: two });
+    let last = page(&scene, "last", 1);
+    scene.w.act(Action::ActivateTab { tab: last });
+    let kept = page(&scene, "one", 0);
+    let group = scene.named(OUTER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    go_to(&mut scene, &kept, "https://two.example/");
+    scene.w.act(Action::ReopenClosed { window: None });
+    check_invariants(&scene.w.state);
+    let twice = scene.folders_listed_twice();
+    assert!(twice.is_empty(), "{twice:?} twice");
+    let s = &scene.w.state;
+    assert!(s.tabs[&kept].page.has_page(), "the page stays open");
+    assert!(s.group_of(kept.as_str()).is_none(), "it isn't that pin");
+    for window in [0, 1] {
+        let mut rows = scene.rows(window);
+        rows.sort();
+        let names: Vec<_> = rows.iter().map(|(url, path)| (&url[8..11], path.len())).collect();
+        assert_eq!(names, [("las", 0), ("one", 1), ("two", 0), ("two", 1)]);
+    }
+}
+
+#[test]
+fn a_page_goes_back_to_the_pin_in_its_own_container() {
+    let mut w = World::new();
+    let windows = [w.open(), w.open()];
+    w.set_setting("shareTabsAcrossWindows", true);
+    let tabs = [0, 1].map(|_| w.open_tab(&windows[0], "https://same.example/"));
+    let last = w.open_tab(&windows[0], "https://last.example/");
+    let profile = w.state.tabs[&tabs[0]].profile_id.clone();
+    let work = w.state.profiles[&profile].containers[0].id.clone();
+    w.act(Action::MoveTabToContainer {
+        tab: tabs[1].clone(),
+        container: Some(work.clone()),
+    });
+    let made = w.act(Action::GroupTabs {
+        tabs: tabs.to_vec(),
+        name: OUTER.into(),
+        pinned: true,
+    });
+    let mut scene = Scene { w, windows };
+    let folder = made.group.expect("a folder");
+    let first = scene.w.state.groups[&folder].tab_ids[0].clone();
+    let key = scene.w.state.tabs[&first].pin_key().to_owned();
+    let other = scene.named(OUTER, 1);
+    let mut copies = scene.w.state.groups[&other].tab_ids.iter();
+    let copy = copies.find(|t| scene.w.state.tabs[*t].pin_key() == key);
+    let copy = copy.expect("its copy").clone();
+    scene.w.act(Action::ActivateTab { tab: copy });
+    scene.w.act(Action::ActivateTab { tab: last });
+    let kept = tabs[1].clone();
+    assert!(scene.w.state.tabs[&kept].page.has_page());
+    let group = scene.named(OUTER, 1);
+    scene.w.act(Action::CloseGroup { group });
+    scene.w.act(Action::ReopenClosed { window: None });
+    check_invariants(&scene.w.state);
+    let s = &scene.w.state;
+    assert_eq!(s.tabs[&kept].container_id, Some(work.clone()));
+    assert!(s.tabs[&kept].page.has_page(), "the page stays open");
+    for window in [0, 1] {
+        let folder = &s.groups[&scene.named(OUTER, window)];
+        let containers = folder.tab_ids.iter().map(|t| s.tabs[t].container_id.clone());
+        assert!(folder.pinned);
+        assert_eq!(containers.collect::<Vec<_>>(), [None, Some(work.clone())]);
+    }
+    assert!(s.groups[&scene.named(OUTER, 0)].tab_ids.contains(&kept));
 }
