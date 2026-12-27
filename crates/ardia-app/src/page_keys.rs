@@ -1637,6 +1637,138 @@ mod tests {
         forget(handle);
     }
 
+    fn hooked() -> bool {
+        PAGE_KEYS.with_borrow(|keys| !keys.snap_hook.is_null())
+    }
+
+    fn pressed(over: &Hosted, key: u16, message: u32) {
+        if WINDOWS_KEYS.contains(&key) {
+            WINDOWS_KEY_DOWN.set(message == WM_KEYDOWN);
+        }
+        if hooked() {
+            let mut event: KBDLLHOOKSTRUCT = unsafe { std::mem::zeroed() };
+            event.vkCode = u32::from(key);
+            let event = &raw const event as LPARAM;
+            unsafe { snap_hook(HC_ACTION as i32, message as WPARAM, event) };
+        }
+        if WINDOWS_KEYS.contains(&key) {
+            sent(over.page, message, key, true);
+        }
+    }
+
+    fn wait(time: Duration, cx: &mut gpui::TestAppContext) {
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        WindowsDown,
+        WindowsUp,
+        Shift,
+        Arrow,
+        ClipboardOrEmoji,
+        Settles,
+        LimitPasses,
+    }
+
+    #[derive(Default)]
+    struct Expected {
+        windows_down: bool,
+        hooked: bool,
+        window_holds: bool,
+        left: Duration,
+    }
+
+    impl Expected {
+        fn after(&mut self, step: Step) {
+            let passes = match step {
+                Step::WindowsDown => {
+                    (self.windows_down, self.hooked) = (true, true);
+                    self.left = SNAP_LIMIT;
+                    return;
+                }
+                Step::WindowsUp => {
+                    (self.windows_down, self.hooked) = (false, false);
+                    if self.window_holds {
+                        self.left = SNAP_SETTLES;
+                    }
+                    return;
+                }
+                Step::Arrow => {
+                    self.window_holds |= self.windows_down && self.hooked;
+                    return;
+                }
+                Step::Shift | Step::ClipboardOrEmoji => return,
+                Step::Settles => SNAP_SETTLES,
+                Step::LimitPasses => SNAP_LIMIT,
+            };
+            self.left = self.left.saturating_sub(passes);
+            if self.left.is_zero() {
+                (self.hooked, self.window_holds) = (false, false);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn no_order_of_windows_key_presses_and_waits_strands_the_keyboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const STEPS: [Step; 7] = [
+            Step::WindowsDown,
+            Step::WindowsUp,
+            Step::Shift,
+            Step::Arrow,
+            Step::ClipboardOrEmoji,
+            Step::Settles,
+            Step::LimitPasses,
+        ];
+        const LENGTH: u32 = 5;
+        let handle = browser(cx);
+        let ardia = hosted();
+        unsafe { ShowWindow(ardia.page_window, SW_SHOWNOACTIVATE) };
+        unsafe { ShowWindow(ardia.page, SW_SHOWNOACTIVATE) };
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(ardia.page as isize);
+        let tap = |key: u16| {
+            pressed(&ardia, key, WM_KEYDOWN);
+            pressed(&ardia, key, WM_KEYUP);
+        };
+        for order in 0..STEPS.len().pow(LENGTH) {
+            let steps: Vec<Step> = (0..LENGTH)
+                .map(|at| STEPS[order / STEPS.len().pow(at) % STEPS.len()])
+                .collect();
+            let mut expected = Expected::default();
+            for (at, step) in steps.iter().enumerate() {
+                match step {
+                    Step::WindowsDown => pressed(&ardia, VK_LWIN, WM_KEYDOWN),
+                    Step::WindowsUp => pressed(&ardia, VK_LWIN, WM_KEYUP),
+                    Step::Shift => tap(VK_SHIFT),
+                    Step::Arrow => tap(VK_RIGHT),
+                    Step::ClipboardOrEmoji => {
+                        tap(0x56);
+                        tap(0xBE);
+                    }
+                    Step::Settles => wait(SNAP_SETTLES, cx),
+                    Step::LimitPasses => wait(SNAP_LIMIT, cx),
+                }
+                expected.after(*step);
+                let holds = FAKE_FOCUS.get() == ardia.owner as isize;
+                assert_eq!(
+                    (holds, hooked()),
+                    (expected.window_holds, expected.hooked),
+                    "step {at} of {steps:?}"
+                );
+            }
+            pressed(&ardia, VK_LWIN, WM_KEYUP);
+            wait(SNAP_LIMIT, cx);
+            assert!(!hooked(), "after {steps:?}");
+            assert_eq!(FAKE_FOCUS.get(), ardia.page as isize, "after {steps:?}");
+        }
+        forget(handle);
+    }
+
     #[gpui::test]
     fn a_snap_key_over_a_page_puts_its_window_in_front_until_the_windows_key_is_up(
         cx: &mut gpui::TestAppContext,
@@ -1680,26 +1812,6 @@ mod tests {
         }
         keyboard_moves(true);
         let (page, owner) = (ardia.page as isize, ardia.owner as isize);
-        let pressed = |over: &Hosted, key: u16, message: u32| {
-            if WINDOWS_KEYS.contains(&key) {
-                WINDOWS_KEY_DOWN.set(message == WM_KEYDOWN);
-            }
-            if PAGE_KEYS.with_borrow(|keys| !keys.snap_hook.is_null()) {
-                let mut event: KBDLLHOOKSTRUCT = unsafe { std::mem::zeroed() };
-                event.vkCode = u32::from(key);
-                let event = &raw const event as LPARAM;
-                unsafe { snap_hook(HC_ACTION as i32, message as WPARAM, event) };
-            }
-            if WINDOWS_KEYS.contains(&key) {
-                sent(over.page, message, key, true);
-            }
-        };
-        let hooked = || PAGE_KEYS.with_borrow(|keys| !keys.snap_hook.is_null());
-        let wait = |time: Duration, cx: &mut gpui::TestAppContext| {
-            cx.executor().advance_clock(time);
-            cx.run_until_parked();
-        };
-
         FAKE_FOCUS.set(page);
         pressed(&ardia, VK_LWIN, WM_KEYDOWN);
         pressed(&ardia, 0x56, WM_KEYDOWN);
