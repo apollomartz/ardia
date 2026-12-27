@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::sync::Weak;
 
 use ardia_state::TabId;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
@@ -22,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 mod snap;
 
 pub(crate) use snap::page_may_focus;
-use snap::{Snap, WINDOWS_KEYS, watch_for_snap_key, windows_key_let_go};
+use snap::{Shown, Snap, WINDOWS_KEYS, give_back, watch_for_snap_key, windows_key_let_go};
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
@@ -212,7 +211,8 @@ struct Taken {
     cx: AsyncApp,
     focused: Option<gpui::FocusHandle>,
     by_plugin: bool,
-    asked: Option<(Weak<crate::AppCoordinator>, TabId)>,
+    shown: Option<Shown>,
+    asked: Option<TabId>,
 }
 
 fn give_back_if_untouched(taken: Taken, page: isize) {
@@ -221,6 +221,7 @@ fn give_back_if_untouched(taken: Taken, page: isize) {
         window,
         cx,
         focused,
+        shown,
         asked,
         ..
     } = taken;
@@ -234,14 +235,8 @@ fn give_back_if_untouched(taken: Taken, page: isize) {
                     )
             })
             .unwrap_or(false);
-        let page_shown =
-            unsafe { IsWindow(page as HWND) != 0 && IsWindowVisible(page as HWND) != 0 };
-        let untouched = unchanged && (keyboard.holder)() == owner as HWND;
-        if untouched && page_shown {
-            (keyboard.give)(page as HWND);
-        } else if untouched && let Some((app, tab)) = asked {
-            app.upgrade()
-                .and_then(|app| snap::focus_asked(&app, tab, window));
+        if unchanged && (keyboard.holder)() == owner as HWND {
+            give_back(page as HWND, shown, asked);
         }
     })
     .detach();
@@ -464,6 +459,7 @@ fn taken_for(
             cx,
             focused,
             by_plugin,
+            shown: None,
             asked: None,
         }),
         Err(_) => {
@@ -600,7 +596,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
 
 #[cfg(test)]
 mod tests {
-    use super::snap::{SNAP_LIMIT, SNAP_SETTLES, snap_hook};
+    use super::snap::{NextPage, SNAP_LIMIT, SNAP_SETTLES, next_page, snap_hook};
     use super::*;
     use gpui::{Context, InteractiveElement, IntoElement, Render, Window};
     use std::time::Duration;
@@ -1692,6 +1688,26 @@ mod tests {
         forget(handle);
     }
 
+    #[test]
+    fn after_a_snap_only_the_page_that_is_shown_gets_the_keyboard() {
+        let [a, b, c] = ["a", "b", "c"].map(TabId::new);
+        for case in 0..2 * 2 * 2 * 2 * 4 {
+            let before = [&a, &b][case % 2];
+            let shown = [&a, &b][case / 2 % 2];
+            let (held_by_its_window, its_window_shows) = (case / 4 % 2 == 0, case / 8 % 2 == 0);
+            let asked = [None, Some(&a), Some(&b), Some(&c)][case / 16];
+            let next = next_page(before, held_by_its_window, its_window_shows, shown, asked);
+            let was_asked_for = asked == Some(shown);
+            let same = before == shown && its_window_shows;
+            let expected = match (same, held_by_its_window, was_asked_for) {
+                (true, true, _) | (true, false, false) => NextPage::TheSameWindow,
+                (_, _, true) => NextPage::TheOneAskedFor,
+                (false, _, false) => NextPage::None,
+            };
+            assert_eq!(next, expected, "case {case}");
+        }
+    }
+
     #[gpui::test]
     fn a_snap_key_over_a_page_puts_its_window_in_front_until_the_windows_key_is_up(
         cx: &mut gpui::TestAppContext,
@@ -1725,8 +1741,9 @@ mod tests {
                 ..Default::default()
             },
         );
+        crate::popup_host::install(&app);
         let (handle, other_handle) = (browser(cx), browser(cx));
-        app.register_gpui_window(window_id, handle);
+        app.register_gpui_window(window_id.clone(), handle);
         let (ardia, other) = (hosted(), hosted());
         for (hosted, handle) in [(&ardia, handle), (&other, other_handle)] {
             unsafe { ShowWindow(hosted.page_window, SW_SHOWNOACTIVATE) };
@@ -1753,13 +1770,74 @@ mod tests {
         assert!(!hooked());
         assert_eq!(FAKE_FOCUS.get(), owner, "the snap settles first");
         wait(SNAP_SETTLES, cx);
-        assert_eq!(FAKE_FOCUS.get(), page, "then the page gets it back");
-        assert!(page_may_focus(&app, &tab).is_some());
-        assert!(snap::focus_asked(&app, tab.clone(), handle).is_some());
-        assert!(
-            snap::focus_asked(&app, tab.clone(), other_handle).is_none(),
-            "a tab that went to another window isn't focused for this one"
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            page,
+            "then the page's window gets it back, so docked DevTools keep it too"
         );
+        assert!(page_may_focus(&app, &tab).is_some());
+
+        app.dispatch_action(ardia_state::Action::OpenSplitPane {
+            window: window_id.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+            url: Some("https://second.test/".into()),
+        })
+        .expect("a second pane");
+        let active = || {
+            let state = app.store().snapshot();
+            state
+                .active_tab(window_id.as_str())
+                .expect("a pane")
+                .id
+                .clone()
+        };
+        let next_pane = || {
+            app.dispatch_action(ardia_state::Action::FocusPane {
+                window: window_id.clone(),
+                delta: 1,
+            })
+            .expect("the other pane");
+            active()
+        };
+        let first = active();
+        pressed(&ardia, VK_LWIN, WM_KEYDOWN);
+        pressed(&ardia, VK_LEFT, WM_KEYDOWN);
+        let second = next_pane();
+        assert_ne!(first, second);
+        assert!(page_may_focus(&app, &second).is_none());
+        pressed(&ardia, VK_LWIN, WM_KEYUP);
+        wait(SNAP_SETTLES, cx);
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            owner,
+            "the pane that was left is still in sight, and gets no more keys"
+        );
+        assert!(
+            page_may_focus(&app, &second).is_some(),
+            "and the chosen pane can have them"
+        );
+        FAKE_FOCUS.set(page);
+        pressed(&ardia, VK_LWIN, WM_KEYDOWN);
+        pressed(&ardia, VK_LEFT, WM_KEYDOWN);
+        next_pane();
+        assert_eq!(next_pane(), second);
+        assert!(page_may_focus(&app, &second).is_none());
+        pressed(&ardia, VK_LWIN, WM_KEYUP);
+        wait(SNAP_SETTLES, cx);
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            owner,
+            "a switch can start before the arrow, so in a split the asked pane counts"
+        );
+        FAKE_FOCUS.set(page);
+        DEVTOOLS_FOCUSED.set(true);
+        pressed(&ardia, VK_LWIN, WM_KEYDOWN);
+        pressed(&ardia, VK_LEFT, WM_KEYDOWN);
+        assert!(page_may_focus(&app, &second).is_none());
+        pressed(&ardia, VK_LWIN, WM_KEYUP);
+        wait(SNAP_SETTLES, cx);
+        assert_eq!(FAKE_FOCUS.get(), page, "docked DevTools keep it in a split");
+        DEVTOOLS_FOCUSED.set(false);
 
         pressed(&ardia, VK_LWIN, WM_KEYDOWN);
         WINDOWS_KEYS_DOWN.set([false; 2]);

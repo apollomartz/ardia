@@ -15,6 +15,16 @@ static TRACKING: PerScope<TrackingState> = PerScope::new();
 
 pub use crate::popup_host::install;
 
+pub(crate) fn coordinators() -> Vec<Arc<AppCoordinator>> {
+    TRACKING.with(|state| {
+        state
+            .coordinators
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    })
+}
+
 pub(crate) fn register(coordinator: &Arc<AppCoordinator>) {
     let weak = Arc::downgrade(coordinator);
     TRACKING.with(|state| {

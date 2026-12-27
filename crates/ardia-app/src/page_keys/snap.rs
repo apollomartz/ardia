@@ -1,6 +1,7 @@
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use ardia_state::TabId;
+use ardia_state::{TabId, WindowId};
 use ardia_ui::UiHost as _;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Task};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -9,16 +10,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_LEFT, VK_LWIN, VK_RIGHT, VK_RWIN, VK_UP, VK_Z,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, HC_ACTION, HHOOK, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-use super::{KEYBOARD, PAGE_KEYS, Taken, give_back_if_untouched, hosted_page_owner, watched_by};
+use super::{
+    KEYBOARD, PAGE_KEYS, Taken, docked_devtools_focused, give_back_if_untouched, hosted_page_owner,
+    watched_by,
+};
 
 const SNAP_KEYS: [u16; 5] = [VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_Z];
 pub(super) const WINDOWS_KEYS: [u16; 2] = [VK_LWIN, VK_RWIN];
 pub(super) const SNAP_SETTLES: Duration = Duration::from_millis(150);
 pub(super) const SNAP_LIMIT: Duration = Duration::from_secs(5);
+
+pub(super) struct Shown {
+    app: Weak<crate::AppCoordinator>,
+    window: WindowId,
+    page: TabId,
+    held_by_its_window: bool,
+}
 
 pub(super) struct Snap {
     armed_by: isize,
@@ -85,6 +96,7 @@ fn take_for_snap_key() -> Option<()> {
         cx,
         focused: focused.ok()?,
         by_plugin: false,
+        shown: shown_in(window, page),
         asked: None,
     };
     keyboard.moves_to(owner as HWND).then_some(())?;
@@ -139,27 +151,85 @@ pub(super) unsafe extern "system" fn snap_hook(
     passed
 }
 
-fn window_with(app: &crate::AppCoordinator, tab: &TabId) -> Option<AnyWindowHandle> {
-    let state = app.store().snapshot();
-    app.gpui_window(&state.tab(tab.as_str())?.window_id)
+fn shown_in(window: AnyWindowHandle, keyboard: HWND) -> Option<Shown> {
+    crate::menu_tracking::coordinators()
+        .into_iter()
+        .find_map(|app| {
+            let state = app.store().snapshot();
+            let mut windows = state.windows.keys();
+            let id = windows.find(|id| app.gpui_window(id) == Some(window))?;
+            let page = state.shown_page(id.as_str())?.id.clone();
+            let only_page =
+                state.shown_peek(id.as_str()).is_none() && state.split_of(page.as_str()).is_none();
+            Some(Shown {
+                app: Arc::downgrade(&app),
+                window: id.clone(),
+                page,
+                held_by_its_window: only_page || docked_devtools_focused(keyboard),
+            })
+        })
 }
 
-pub(super) fn focus_asked(
-    app: &crate::AppCoordinator,
-    tab: TabId,
-    window: AnyWindowHandle,
-) -> Option<()> {
-    (window_with(app, &tab) == Some(window)).then_some(())?;
-    app.focus_page(tab);
+pub(super) fn give_back(page: HWND, before: Option<Shown>, asked: Option<TabId>) -> Option<()> {
+    let page_shown = unsafe { IsWindow(page) != 0 && IsWindowVisible(page) != 0 };
+    let Some(before) = before else {
+        return page_shown.then(|| (KEYBOARD.get().give)(page));
+    };
+    let app = before.app.upgrade()?;
+    let shown = app
+        .store()
+        .snapshot()
+        .shown_page(before.window.as_str())?
+        .id
+        .clone();
+    match next_page(
+        &before.page,
+        before.held_by_its_window,
+        page_shown,
+        &shown,
+        asked.as_ref(),
+    ) {
+        NextPage::TheSameWindow => (KEYBOARD.get().give)(page),
+        NextPage::TheOneAskedFor => {
+            app.focus_page(shown);
+        }
+        NextPage::None => {}
+    }
     Some(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NextPage {
+    TheSameWindow,
+    TheOneAskedFor,
+    None,
+}
+
+pub(super) fn next_page(
+    before: &TabId,
+    held_by_its_window: bool,
+    its_window_shows: bool,
+    shown: &TabId,
+    asked: Option<&TabId>,
+) -> NextPage {
+    let asked = asked == Some(shown);
+    if its_window_shows && shown == before && (held_by_its_window || !asked) {
+        NextPage::TheSameWindow
+    } else if asked {
+        NextPage::TheOneAskedFor
+    } else {
+        NextPage::None
+    }
+}
+
 pub(crate) fn page_may_focus(app: &crate::AppCoordinator, tab: &TabId) -> Option<()> {
-    let window = window_with(app, tab);
+    let state = app.store().snapshot();
+    let shown = state.tab(tab.as_str());
+    let window = shown.and_then(|tab| app.gpui_window(&tab.window_id));
     PAGE_KEYS.with_borrow_mut(|keys| {
         let owed = keys.snap.owed.as_mut();
         let owed = owed.filter(|(taken, _)| Some(taken.window) == window);
-        let asked = owed.map(|(taken, _)| taken.asked = Some((app.weak(), tab.clone())));
+        let asked = owed.map(|(taken, _)| taken.asked = Some(tab.clone()));
         asked.is_none().then_some(())
     })
 }
