@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 
 use ardia_state::TabId;
-use ardia_ui::UiHost as _;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -241,7 +240,8 @@ fn give_back_if_untouched(taken: Taken, page: isize) {
         if untouched && page_shown {
             (keyboard.give)(page as HWND);
         } else if untouched && let Some((app, tab)) = asked {
-            app.upgrade().and_then(|app| app.focus_page(tab));
+            app.upgrade()
+                .and_then(|app| snap::focus_asked(&app, tab, window));
         }
     })
     .detach();
@@ -1755,6 +1755,11 @@ mod tests {
         wait(SNAP_SETTLES, cx);
         assert_eq!(FAKE_FOCUS.get(), page, "then the page gets it back");
         assert!(page_may_focus(&app, &tab).is_some());
+        assert!(snap::focus_asked(&app, tab.clone(), handle).is_some());
+        assert!(
+            snap::focus_asked(&app, tab.clone(), other_handle).is_none(),
+            "a tab that went to another window isn't focused for this one"
+        );
 
         pressed(&ardia, VK_LWIN, WM_KEYDOWN);
         WINDOWS_KEYS_DOWN.set([false; 2]);

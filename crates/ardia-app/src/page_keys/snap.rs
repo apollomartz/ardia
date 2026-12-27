@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use ardia_state::TabId;
-use gpui::{AppContext as _, AsyncApp, Task};
+use ardia_ui::UiHost as _;
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Task};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -138,10 +139,23 @@ pub(super) unsafe extern "system" fn snap_hook(
     passed
 }
 
-pub(crate) fn page_may_focus(app: &crate::AppCoordinator, tab: &TabId) -> Option<()> {
+fn window_with(app: &crate::AppCoordinator, tab: &TabId) -> Option<AnyWindowHandle> {
     let state = app.store().snapshot();
-    let shown = state.tab(tab.as_str());
-    let window = shown.and_then(|tab| app.gpui_window(&tab.window_id));
+    app.gpui_window(&state.tab(tab.as_str())?.window_id)
+}
+
+pub(super) fn focus_asked(
+    app: &crate::AppCoordinator,
+    tab: TabId,
+    window: AnyWindowHandle,
+) -> Option<()> {
+    (window_with(app, &tab) == Some(window)).then_some(())?;
+    app.focus_page(tab);
+    Some(())
+}
+
+pub(crate) fn page_may_focus(app: &crate::AppCoordinator, tab: &TabId) -> Option<()> {
+    let window = window_with(app, tab);
     PAGE_KEYS.with_borrow_mut(|keys| {
         let owed = keys.snap.owed.as_mut();
         let owed = owed.filter(|(taken, _)| Some(taken.window) == window);
