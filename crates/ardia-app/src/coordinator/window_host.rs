@@ -246,8 +246,9 @@ impl AppCoordinator {
     }
 
     pub(super) fn focus_page_of(&self, tab: &TabId) -> Option<bool> {
-        #[cfg(windows)]
-        crate::page_keys::page_may_focus(self, tab)?;
+        if !crate::popup_host::with_bridge(|host| host.page_may_focus(self, tab)) {
+            return None;
+        }
         log::debug!("focusing the page of {tab}");
         if crate::webkit::page::has(tab) {
             return crate::webkit::page::focus(tab);
