@@ -155,7 +155,7 @@ fn shown_in(window: AnyWindowHandle, keyboard: HWND) -> Option<Shown> {
     crate::menu_tracking::coordinators()
         .into_iter()
         .find_map(|app| {
-            let state = app.store().snapshot();
+            let state = app.shown_state();
             let mut windows = state.windows.keys();
             let id = windows.find(|id| app.gpui_window(id) == Some(window))?;
             let page = state.shown_page(id.as_str())?.id.clone();
