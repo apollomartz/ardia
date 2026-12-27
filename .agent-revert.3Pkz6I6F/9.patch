@@ -1,0 +1,13 @@
+diff --git a/scripts/benchmarks/desktop/vitals/probes/x11-windows.py b/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
+index 811356e11c6206b1c920832e99ebf178763b07a3..4e9b658dea651775d439242e17ba730699924ac9 100644
+--- a/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
++++ b/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
+@@ -61,7 +61,7 @@ def main(windows):
+             above = parent(above)
+         return None if above is None else {'inside': inside, 'unmanaged': bool(attributes.override_redirect)}
+ 
+-    seen = {str(window): look(window) or look(window) for window in windows}
++    seen = {str(window): look(window) for window in windows}
+     print(json.dumps({window: said for window, said in seen.items() if said != GONE}))
+ 
+ 

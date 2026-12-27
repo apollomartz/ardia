@@ -1,0 +1,13 @@
+diff --git a/scripts/ci/select-root-tests.mjs b/scripts/ci/select-root-tests.mjs
+index ef109fa973e92b7334f8789ce40aae9ed0d96dac..637debf5e874ab6a29d70dc5fa4ab946516c4762 100644
+--- a/scripts/ci/select-root-tests.mjs
++++ b/scripts/ci/select-root-tests.mjs
+@@ -538,7 +538,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
+ }
+ 
+ export function skipExpected(reason, platform = process.platform) {
+-  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || (platform !== "linux" && NEEDS_LINUX.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
++  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || NEEDS_LINUX.test(reason) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+ }
+ 
+ export function macSkipLeftOut(file, source, reason, platform = process.platform) {

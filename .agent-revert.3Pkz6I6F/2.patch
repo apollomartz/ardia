@@ -1,0 +1,13 @@
+diff --git a/scripts/benchmarks/desktop/vitals/instance.mjs b/scripts/benchmarks/desktop/vitals/instance.mjs
+index d8a662e472baafa5f62e2d538d207ef0ecf15985..a333eb0ef6748c5b50032757b84058d56a0cea45 100644
+--- a/scripts/benchmarks/desktop/vitals/instance.mjs
++++ b/scripts/benchmarks/desktop/vitals/instance.mjs
+@@ -64,7 +64,7 @@ function xWindows(pid, run = spawnSync) {
+ 
+ export function browserWindows(matched, tree) {
+   if (matched.some((id) => tree[id] === null)) return null;
+-  return matched.filter((id) => tree[id] && !tree[id].unmanaged && !tree[id].inside.some((outer) => matched.includes(outer)));
++  return matched.filter((id) => tree[id]);
+ }
+ 
+ export async function linuxWindowCount(pid, targets, windowId, { display = process.env.DISPLAY, run = spawnSync } = {}) {

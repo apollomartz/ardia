@@ -1,0 +1,13 @@
+diff --git a/scripts/benchmarks/desktop/vitals/probes/x11-windows.py b/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
+index 811356e11c6206b1c920832e99ebf178763b07a3..f88d79435a8471359203c5a24114ccd08523c348 100644
+--- a/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
++++ b/scripts/benchmarks/desktop/vitals/probes/x11-windows.py
+@@ -38,7 +38,7 @@ def main(windows):
+                              ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint)]
+     x.XFree.argtypes = [ctypes.c_void_p]
+     gone = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda display, event: 0)
+-    x.XSetErrorHandler(gone)
++
+     display = x.XOpenDisplay(None)
+     if not display:
+         sys.exit('can not open the X display')

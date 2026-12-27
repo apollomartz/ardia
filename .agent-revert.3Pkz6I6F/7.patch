@@ -1,0 +1,13 @@
+diff --git a/scripts/benchmarks/desktop/vitals/instance.mjs b/scripts/benchmarks/desktop/vitals/instance.mjs
+index d8a662e472baafa5f62e2d538d207ef0ecf15985..c61065ac9d0b2ce6ebb31bfae8401951f799292c 100644
+--- a/scripts/benchmarks/desktop/vitals/instance.mjs
++++ b/scripts/benchmarks/desktop/vitals/instance.mjs
+@@ -63,7 +63,7 @@ function xWindows(pid, run = spawnSync) {
+ }
+ 
+ export function browserWindows(matched, tree) {
+-  if (matched.some((id) => tree[id] === null)) return null;
++
+   return matched.filter((id) => tree[id] && !tree[id].unmanaged && !tree[id].inside.some((outer) => matched.includes(outer)));
+ }
+ 

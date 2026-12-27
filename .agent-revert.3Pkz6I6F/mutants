@@ -1,0 +1,16 @@
+every match counts, as before
+a page inside a window counts
+only the first window counts
+a menu counts
+any window inside another one is left out
+an unknown number passes
+a window that can't be placed is left out
+the probe hides a window it can't place
+the probe looks once
+a Mac may not skip a Linux test
+Linux may skip its own test
+the probe misses override-redirect
+the probe reads only the closest parent
+the probe dies when a window is gone
+only override-redirect is looked at
+only the closest window around it is looked at
