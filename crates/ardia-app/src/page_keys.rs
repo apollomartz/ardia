@@ -1,35 +1,34 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Weak;
-use std::time::Duration;
 
 use ardia_state::TabId;
 use ardia_ui::UiHost as _;
-use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Task};
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL,
-    IsWindowEnabled, SetFocus, ToUnicodeEx, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE,
-    VK_LCONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_UP, VK_Z,
+    IsWindowEnabled, SetFocus, ToUnicodeEx, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
+    VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
-    IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, MSG, PM_REMOVE, PostMessageW,
-    RegisterWindowMessageW, SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
-    WH_KEYBOARD_LL, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_NCDESTROY,
-    WM_NULL, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_NCDESTROY, WM_NULL, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
+
+mod snap;
+
+pub(crate) use snap::page_may_focus;
+use snap::{Snap, WINDOWS_KEYS, watch_for_snap_key};
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
 const KEYBOARD_LOSS_SUBCLASS: usize = 0x41D1;
 const MODIFIERS: [u16; 5] = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
-const SNAP_KEYS: [u16; 5] = [VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_Z];
-const WINDOWS_KEYS: [u16; 2] = [VK_LWIN, VK_RWIN];
-const SNAP_SETTLES: Duration = Duration::from_millis(150);
-const SNAP_LIMIT: Duration = Duration::from_secs(5);
 static DEVTOOLS_FOCUS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| unsafe {
     RegisterWindowMessageW(windows_sys::w!("Ardia.DockedDevToolsFocused"))
 });
@@ -67,9 +66,7 @@ struct PageKeys {
     watched: Vec<Watched>,
     claims: Vec<Claim>,
     modifiers: Vec<HeldModifier>,
-    owed: Option<(Taken, isize)>,
-    _snap_timer: Option<Task<()>>,
-    snap_hook: HHOOK,
+    snap: Snap,
     hook: HHOOK,
 }
 
@@ -80,21 +77,7 @@ impl PageKeys {
         let owners: Vec<isize> = self.watched.iter().map(|watched| watched.owner).collect();
         self.claims.retain(|claim| owners.contains(&claim.owner));
         self.modifiers.retain(|held| owners.contains(&held.owner));
-        self.owed
-            .take_if(|(taken, _)| !owners.contains(&taken.owner));
-        self.unhook_snap_keys();
-    }
-
-    fn unhook_snap_keys(&mut self) {
-        unsafe { UnhookWindowsHookEx(self.snap_hook) };
-        self.snap_hook = std::ptr::null_mut();
-    }
-
-    fn windows_key_came_up(&mut self) {
-        self.unhook_snap_keys();
-        if let Some((taken, _)) = &self.owed {
-            self._snap_timer = Some(end_snap_after(&taken.cx, SNAP_SETTLES));
-        }
+        self.snap.drop_closed(&owners);
     }
 
     fn watching(&self, owner: isize) -> Option<(AnyWindowHandle, AsyncApp)> {
@@ -195,9 +178,7 @@ thread_local! {
             watched: Vec::new(),
             claims: Vec::new(),
             modifiers: Vec::new(),
-            owed: None,
-            _snap_timer: None,
-            snap_hook: std::ptr::null_mut(),
+            snap: Snap::IDLE,
             hook: std::ptr::null_mut(),
         })
     };
@@ -264,84 +245,6 @@ fn give_back_if_untouched(taken: Taken, page: isize) {
         }
     })
     .detach();
-}
-
-fn watch_for_snap_key(target: HWND) -> Option<()> {
-    let page_owner = hosted_page_owner(target);
-    PAGE_KEYS.with_borrow_mut(|keys| {
-        let owed = keys.owed.as_ref().map(|(taken, _)| taken.owner);
-        let owner = page_owner.or(owed.filter(|owner| *owner == target as isize))?;
-        let (_, cx) = keys.watching(owner)?;
-        keys.unhook_snap_keys();
-        keys._snap_timer = Some(end_snap_after(&cx, SNAP_LIMIT));
-        keys.snap_hook = unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(snap_hook), module, 0)
-        };
-        Some(())
-    })
-}
-
-fn take_for_snap_key() -> Option<()> {
-    let keyboard = KEYBOARD.get();
-    let page = (keyboard.holder)();
-    let owner = hosted_page_owner(page)?;
-    let (window, mut cx) = watched_by(owner)?;
-    let focused = cx.update_window(window, |_, window, cx| window.focused(cx));
-    let taken = Taken {
-        owner,
-        window,
-        cx,
-        focused: focused.ok()?,
-        by_plugin: false,
-        asked: None,
-    };
-    keyboard.moves_to(owner as HWND).then_some(())?;
-    PAGE_KEYS.with_borrow_mut(|keys| keys.owed = Some((taken, page as isize)));
-    Some(())
-}
-
-fn end_snap_after(cx: &AsyncApp, time: Duration) -> Task<()> {
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(time).await;
-        let owed = PAGE_KEYS.with_borrow_mut(|keys| {
-            keys.unhook_snap_keys();
-            keys.owed.take()
-        });
-        if let Some((taken, page)) = owed {
-            give_back_if_untouched(taken, page);
-        }
-    })
-}
-
-unsafe extern "system" fn snap_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let mut held = true;
-    if code == HC_ACTION as i32 {
-        let key = unsafe { (*(lparam as *const KBDLLHOOKSTRUCT)).vkCode } as u16;
-        let down = [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&(wparam as u32));
-        held = (down || !WINDOWS_KEYS.contains(&key))
-            && WINDOWS_KEYS.map(KEYBOARD.get().down) != [false; 2];
-        if held && down && SNAP_KEYS.contains(&key) {
-            take_for_snap_key();
-        }
-    }
-    let passed = unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
-    if !held {
-        PAGE_KEYS.with_borrow_mut(PageKeys::windows_key_came_up);
-    }
-    passed
-}
-
-pub(crate) fn page_may_focus(app: &crate::AppCoordinator, tab: &TabId) -> Option<()> {
-    let state = app.store().snapshot();
-    let shown = state.tab(tab.as_str());
-    let window = shown.and_then(|tab| app.gpui_window(&tab.window_id));
-    PAGE_KEYS.with_borrow_mut(|keys| {
-        let owed = keys.owed.as_mut();
-        let owed = owed.filter(|(taken, _)| Some(taken.window) == window);
-        let asked = owed.map(|(taken, _)| taken.asked = Some((app.weak(), tab.clone())));
-        asked.is_none().then_some(())
-    })
 }
 
 pub fn watch(owner: isize, window: AnyWindowHandle, cx: AsyncApp) {
@@ -667,7 +570,7 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
             gpui::note_key_let_go();
             gpui::note_key_is_up(format!("virtual key {}", wparam & 0xFFFF));
             if WINDOWS_KEYS.contains(&(wparam as u16)) {
-                PAGE_KEYS.with_borrow_mut(PageKeys::windows_key_came_up);
+                PAGE_KEYS.with_borrow_mut(|keys| keys.snap.windows_key_came_up());
             }
             PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
         }
@@ -699,19 +602,21 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
 
 #[cfg(test)]
 mod tests {
+    use super::snap::{SNAP_LIMIT, SNAP_SETTLES, snap_hook};
     use super::*;
     use gpui::{Context, InteractiveElement, IntoElement, Render, Window};
+    use std::time::Duration;
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         ActivateKeyboardLayout, EnableWindow, KLF_NOTELLSHELL, LoadKeyboardLayoutW,
-        MAPVK_VK_TO_VSC, MapVirtualKeyExW, SetKeyboardState, VK_OEM_5, VK_PACKET, VK_PROCESSKEY,
-        VK_TAB,
+        MAPVK_VK_TO_VSC, MapVirtualKeyExW, SetKeyboardState, VK_LEFT, VK_OEM_5, VK_PACKET,
+        VK_PROCESSKEY, VK_RIGHT, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, PeekMessageW,
-        RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow, WNDCLASSW,
-        WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, KBDLLHOOKSTRUCT,
+        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
+        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
     struct Browser {
@@ -1638,7 +1543,7 @@ mod tests {
     }
 
     fn hooked() -> bool {
-        PAGE_KEYS.with_borrow(|keys| !keys.snap_hook.is_null())
+        PAGE_KEYS.with_borrow(|keys| !keys.snap.hook.is_null())
     }
 
     fn pressed(over: &Hosted, key: u16, message: u32) {

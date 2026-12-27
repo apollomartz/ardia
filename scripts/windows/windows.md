@@ -395,12 +395,14 @@ The bullets below that name the React Native app describe what it did, for an up
   app text field is focused while the keyboard is in a page of the field's own window (the command bar, the find bar,
   an empty pane's search field), `ArdiaFocus.takeKeyboardFromPage` activates that window. A page that hides or
   closes leaves full screen, as the Mac's does.
-- Win+Up, Win+Down, Win+Left, Win+Right and Win+Z work while a page has the keyboard (#2148, #15924). A page's own
-  window can't be snapped, so `page_keys.rs` gives the app window the keyboard at the arrow or Z, on purpose, and the
-  page gets it back 150 ms after the Windows key is up. The thread hook never sees those key-downs, so a low-level
-  keyboard hook is in place while the Windows key is down over a page, for 5 s at most. It passes every key on and keeps
-  none. No other key moves the keyboard: giving it back at the key-up of V or the period closed the clipboard and emoji
-  panels.
+- Win+Up, Win+Down, Win+Left, Win+Right, Win+Z and Win+Shift+Left or Right work while a page of a browser or Little
+  Ardia window has the keyboard (#2148, #15027, #15924). A page's own window can't be snapped or moved to another
+  monitor, so `page_keys.rs` gives the app window the keyboard at the arrow or Z, on purpose, and the page gets it back
+  150 ms after the Windows key is up. The thread hook never sees those key-downs, so a low-level keyboard hook is in
+  place while the Windows key is down over a page, for 5 s at most. It passes every key on and keeps none. No other key
+  moves the keyboard: giving it back at the key-up of V or the period closed the clipboard and emoji panels. A Windows
+  runner has one monitor; a signed virtual display driver adds a second, which is how Win+Shift+Left and Right were
+  filmed.
 - Find in page is the app's bar, as on the Mac. Ctrl+F in a page reaches the app's `findInPage` through `MenuKeyboard`'s
   thread keyboard hook, which sees keys meant for the page windows (the hosted windows have no Chromium shortcuts), so
   Chromium's own find bar never shows. React Native for Windows fires both `onKeyDown` and `onSubmitEditing` for one
