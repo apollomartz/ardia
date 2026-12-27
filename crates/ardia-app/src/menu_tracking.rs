@@ -17,6 +17,7 @@ pub use crate::popup_host::install;
 
 pub(crate) fn coordinators() -> Vec<Arc<AppCoordinator>> {
     TRACKING.with(|state| {
+        state.coordinators.retain(|entry| entry.strong_count() > 0);
         state
             .coordinators
             .iter()
@@ -48,22 +49,9 @@ pub fn note_begin(root: usize) {
 }
 
 pub fn note_end(root: usize) -> bool {
-    let (ended, coordinators) = TRACKING.with(|state| {
-        let ended = state.menus.end(root);
-        let coordinators = if ended {
-            state.coordinators.retain(|entry| entry.strong_count() > 0);
-            state
-                .coordinators
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (ended, coordinators)
-    });
+    let ended = TRACKING.with(|state| state.menus.end(root));
     if ended {
-        for coordinator in coordinators {
+        for coordinator in coordinators() {
             coordinator.signal.emit(HostTopics::MENU_CLOSED);
             coordinator.wake();
         }
